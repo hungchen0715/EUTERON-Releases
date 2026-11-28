@@ -25,9 +25,9 @@ Visit the [**Latest Release Page**](https://github.com/hungchen0715/EUTERON-Rele
 
 | Platform | File / Link | Best For |
 | :--- | :--- | :--- |
-| **Windows 11 (Installer)** | `EUTERON_1.0.3_x64-setup.exe` | Home digital piano (USB MIDI) + built-in Wireless iPhone/iPad Keyboard Bridge |
-| **Windows 11 (Portable)** | `EUTERON-1.0.3-win64-portable.exe` | Standalone `.exe`, double-click to run without installation |
-| **Windows 11 (MSI)** | `EUTERON_1.0.3_x64_en-US.msi` | Standard Windows Installer package |
+| **Windows 11 (Installer)** | `EUTERON_1.0.4_x64-setup.exe` | Home digital piano (USB MIDI) + built-in Wireless iPhone/iPad Keyboard Bridge |
+| **Windows 11 (Portable)** | `EUTERON-1.0.4-win64-portable.exe` | Standalone `.exe`, double-click to run without installation |
+| **Windows 11 (MSI)** | `EUTERON_1.0.4_x64_en-US.msi` | Standard Windows Installer package |
 | **iPhone / iPad / Web PWA** | [**Launch EUTERON Web PWA**](https://hungchen0715.github.io/EUTERON-Releases/) | Standalone offline multi-touch piano &amp; Compose studio (Safari → **Share → Add to Home Screen**) |
 | **macOS / Android / iOS Native** | *Coming Soon* | Multi-platform releases will be published here |
 
