@@ -1,0 +1,118 @@
+name: Build & Publish iOS IPA (Sideloadly)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag in EUTERON-Releases to attach the .ipa to (e.g. v1.0.5)'
+        required: true
+        default: 'v1.0.5'
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Verify private source token is configured
+        id: check_token
+        env:
+          SRC_TOKEN: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+        run: |
+          if [ -z "$SRC_TOKEN" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "PRIVATE_SOURCE_TOKEN is not configured yet. Add a Fine-Grained PAT (Contents: Read-only on hungchen0715/EUTERON) in Settings -> Secrets and variables -> Actions -> PRIVATE_SOURCE_TOKEN, then re-run this workflow."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "macOS runner is active and PRIVATE_SOURCE_TOKEN is configured!"
+          fi
+
+      - name: Checkout private EUTERON source (ephemeral runner only)
+        if: steps.check_token.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: hungchen0715/EUTERON
+          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          path: src-euteron
+
+      - name: Setup Node 22
+        if: steps.check_token.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust iOS target
+        if: steps.check_token.outputs.ready == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build frontend & initialize Tauri iOS project
+        if: steps.check_token.outputs.ready == 'true'
+        working-directory: src-euteron
+        env:
+          APPLE_DEVELOPMENT_TEAM: ""
+        run: |
+          npm ci
+          npm run build
+          npx tauri icon src-tauri/icons/icon.png || true
+          npx tauri ios init --ci
+
+      - name: Configure iOS Info.plist for landscape piano & embedded YouTube/audio
+        if: steps.check_token.outputs.ready == 'true'
+        working-directory: src-euteron
+        run: |
+          PLIST=$(find src-tauri/gen/apple -name "Info.plist" | head -n 1)
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" || \
+            /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST" || true
+
+      - name: Compile unsigned iOS .app via xcodebuild
+        if: steps.check_token.outputs.ready == 'true'
+        working-directory: src-euteron
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          PROJ=$(find src-tauri/gen/apple -maxdepth 2 -name "*.xcodeproj" | head -n 1)
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1;next}/^$/{flag=0}flag' | grep -i "iOS" | head -n 1 | xargs)
+          [ -z "$SCHEME" ] && SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1;next}/^$/{flag=0}flag' | head -n 1 | xargs)
+          xcodebuild \
+            -project "$PROJ" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build-ios-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+      - name: Package Sideloadly-ready .ipa & upload to GitHub Release
+        if: steps.check_token.outputs.ready == 'true'
+        working-directory: src-euteron
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          APP_PATH=$(find build-ios-derived/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
+          IPA_NAME="EUTERON-${VERSION}-ios-unsigned.ipa"
+          rm -rf ipa-stage && mkdir -p ipa-stage/Payload
+          cp -R "$APP_PATH" ipa-stage/Payload/
+          rm -rf ipa-stage/Payload/*.app/_CodeSignature
+          (cd ipa-stage && zip -r -y "../${IPA_NAME}" Payload)
+          ls -lh "${IPA_NAME}"
+          gh release upload "$RELEASE_TAG" "${IPA_NAME}" --repo hungchen0715/EUTERON-Releases --clobber
+          mv "${IPA_NAME}" ../
+
+      - name: Upload IPA workflow artifact
+        if: steps.check_token.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: euteron-ios-ipa
+          path: EUTERON-*-ios-unsigned.ipa
