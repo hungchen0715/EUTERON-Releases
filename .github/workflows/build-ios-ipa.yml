@@ -1,10 +1,10 @@
-name: Build & Publish iOS IPA (Sideloadly)
+name: Build & Attach Universal iPhone/iPad iOS App (.ipa)
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag in EUTERON-Releases to attach the .ipa to (e.g. v1.0.5)'
+        description: 'Release tag in EUTERON-Releases to attach the Universal iPhone/iPad .ipa to (e.g. v1.0.5)'
         required: true
         default: 'v1.0.5'
 
@@ -12,108 +12,386 @@ permissions:
   contents: write
 
 jobs:
-  build-ios-ipa:
-    runs-on: macos-latest
+  build-ios-universal:
+    name: Build Universal iPhone & iPad (.ipa & Simulator .app)
+    runs-on: macos-15-intel
     steps:
-      - name: Verify private source token is configured
-        id: check_token
+      - uses: actions/checkout@v4
+
+      - name: Stage Pre-Compiled EUTERON Web Bundle (docs/)
+        run: |
+          set -e
+          rm -rf ios-shell
+          mkdir -p ios-shell/WebBundle
+          cp -R docs/* ios-shell/WebBundle/
+          rm -f ios-shell/WebBundle/.nojekyll
+          ls -la ios-shell/WebBundle
+          ls -la ios-shell/WebBundle/samples/salamander
+
+      - name: Generate Native Swift Universal iPhone & iPad Xcode Project
         env:
-          SRC_TOKEN: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          TAG: ${{ github.event.inputs.release_tag || 'v1.0.5' }}
         run: |
-          if [ -z "$SRC_TOKEN" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "PRIVATE_SOURCE_TOKEN is not configured yet. Add a Fine-Grained PAT (Contents: Read-only on hungchen0715/EUTERON) in Settings -> Secrets and variables -> Actions -> PRIVATE_SOURCE_TOKEN, then re-run this workflow."
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "macOS runner is active and PRIVATE_SOURCE_TOKEN is configured!"
-          fi
+          set -e
+          VER="${TAG:-v1.0.5}"
+          VER_NUM="${VER#v}"
+          mkdir -p ios-shell/EUTERON/Assets.xcassets/AppIcon.appiconset
 
-      - name: Checkout private EUTERON source (ephemeral runner only)
-        if: steps.check_token.outputs.ready == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: hungchen0715/EUTERON
-          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
-          path: src-euteron
+          # Generate 1024x1024 App Icon from EUTERON official logo
+          ICON_SRC="ios-shell/WebBundle/icon-512.png"
+          [ -f "ios-shell/WebBundle/euteron-logo.png" ] && ICON_SRC="ios-shell/WebBundle/euteron-logo.png"
+          echo "Using icon source: $ICON_SRC"
+          sips -s format png -z 1024 1024 "$ICON_SRC" --out ios-shell/EUTERON/Assets.xcassets/AppIcon.appiconset/icon-1024.png
 
-      - name: Setup Node 22
-        if: steps.check_token.outputs.ready == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
+          cat << 'EOF' > ios-shell/EUTERON/Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images": [
+              {
+                "filename": "icon-1024.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          EOF
 
-      - name: Setup Rust iOS target
-        if: steps.check_token.outputs.ready == 'true'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
+          cat << EOF > ios-shell/EUTERON/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleDisplayName</key>
+            <string>EUTERON</string>
+            <key>CFBundleExecutable</key>
+            <string>\$(EXECUTABLE_NAME)</string>
+            <key>CFBundleIdentifier</key>
+            <string>\$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>EUTERON</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VER_NUM}</string>
+            <key>CFBundleVersion</key>
+            <string>105</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UILaunchScreen</key>
+            <dict/>
+            <key>UIRequiresFullScreen</key>
+            <false/>
+            <key>NSMicrophoneUsageDescription</key>
+            <string>EUTERON optionally uses microphone access for local audio listening and practice features.</string>
+            <key>NSLocalNetworkUsageDescription</key>
+            <string>EUTERON uses your local Wi-Fi network to connect seamlessly with the desktop Roland MIDI companion bridge.</string>
+            <key>UIBackgroundModes</key>
+            <array>
+              <string>audio</string>
+            </array>
+            <key>NSAppTransportSecurity</key>
+            <dict>
+              <key>NSAllowsArbitraryLoads</key>
+              <true/>
+              <key>NSAllowsArbitraryLoadsInWebContent</key>
+              <true/>
+              <key>NSAllowsLocalNetworking</key>
+              <true/>
+            </dict>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UISupportedInterfaceOrientations~ipad</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationPortraitUpsideDown</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          EOF
 
-      - name: Build frontend & initialize Tauri iOS project
-        if: steps.check_token.outputs.ready == 'true'
-        working-directory: src-euteron
-        env:
-          APPLE_DEVELOPMENT_TEAM: ""
+          cat << 'EOF' > ios-shell/EUTERON/AppDelegate.swift
+          import UIKit
+          import WebKit
+          import AVFoundation
+          import Network
+
+          final class LocalBundleServer {
+              private var listener: NWListener?
+              private let rootDir: URL
+              let port: UInt16 = 19789
+
+              init(rootDir: URL) {
+                  self.rootDir = rootDir
+              }
+
+              func start() {
+                  do {
+                      let params = NWParameters.tcp
+                      listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
+                      listener?.newConnectionHandler = { [weak self] conn in
+                          self?.handleConnection(conn)
+                      }
+                      listener?.start(queue: .global(qos: .userInitiated))
+                  } catch {
+                      print("LocalBundleServer failed: \(error)")
+                  }
+              }
+
+              private func mimeType(for path: String) -> String {
+                  let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+                  switch ext {
+                  case "html", "htm": return "text/html; charset=utf-8"
+                  case "js", "mjs": return "application/javascript; charset=utf-8"
+                  case "css": return "text/css; charset=utf-8"
+                  case "json", "webmanifest": return "application/json; charset=utf-8"
+                  case "svg": return "image/svg+xml"
+                  case "png": return "image/png"
+                  case "jpg", "jpeg": return "image/jpeg"
+                  case "mp3": return "audio/mpeg"
+                  case "wav": return "audio/wav"
+                  case "ogg": return "audio/ogg"
+                  case "m4a": return "audio/mp4"
+                  case "woff2": return "font/woff2"
+                  case "ico": return "image/x-icon"
+                  default: return "application/octet-stream"
+                  }
+              }
+
+              private func sendResponse(_ conn: NWConnection, status: String = "200 OK", contentType: String, body: Data) {
+                  let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n"
+                  var payload = Data(header.utf8)
+                  payload.append(body)
+                  conn.send(content: payload, completion: .contentProcessed { _ in
+                      conn.cancel()
+                  })
+              }
+
+              private func handleConnection(_ conn: NWConnection) {
+                  conn.start(queue: .global(qos: .userInitiated))
+                  conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, _, _ in
+                      guard let self = self, let data = data, let req = String(data: data, encoding: .utf8) else {
+                          conn.cancel()
+                          return
+                      }
+                      let firstLine = req.components(separatedBy: "\r\n").first ?? ""
+                      let parts = firstLine.split(separator: " ")
+                      var rawPath = parts.count >= 2 ? String(parts[1]) : "/"
+                      if let qIdx = rawPath.firstIndex(of: "?") {
+                          rawPath = String(rawPath[..<qIdx])
+                      }
+                      rawPath = rawPath.removingPercentEncoding ?? rawPath
+                      if rawPath == "/" || rawPath.isEmpty {
+                          rawPath = "/index.html"
+                      }
+                      let cleanRel = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                      let fileURL = self.rootDir.appendingPathComponent(cleanRel).standardizedFileURL
+                      guard fileURL.path.hasPrefix(self.rootDir.standardizedFileURL.path),
+                            let body = try? Data(contentsOf: fileURL) else {
+                          if let fallback = try? Data(contentsOf: self.rootDir.appendingPathComponent("index.html")) {
+                              self.sendResponse(conn, contentType: "text/html; charset=utf-8", body: fallback)
+                          } else {
+                              self.sendResponse(conn, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+                          }
+                          return
+                      }
+                      self.sendResponse(conn, contentType: self.mimeType(for: fileURL.path), body: body)
+                  }
+              }
+          }
+
+          final class PianoStageViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+              private var webView: WKWebView!
+              private var server: LocalBundleServer?
+
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  view.backgroundColor = .white
+
+                  // Ensure Concert Grand piano audio plays even when iPhone/iPad silent switch is ON
+                  do {
+                      let session = AVAudioSession.sharedInstance()
+                      try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                      try session.setActive(true)
+                  } catch {
+                      print("AVAudioSession error: \(error)")
+                  }
+
+                  let config = WKWebViewConfiguration()
+                  config.allowsInlineMediaPlayback = true
+                  config.allowsPictureInPictureMediaPlayback = true
+                  config.mediaTypesRequiringUserActionForPlayback = []
+                  config.preferences.javaScriptCanOpenWindowsAutomatically = true
+
+                  webView = WKWebView(frame: .zero, configuration: config)
+                  webView.navigationDelegate = self
+                  webView.uiDelegate = self
+                  webView.scrollView.bounces = false
+                  webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+                  webView.isOpaque = false
+                  webView.backgroundColor = .white
+                  webView.translatesAutoresizingMaskIntoConstraints = false
+
+                  view.addSubview(webView)
+                  NSLayoutConstraint.activate([
+                      webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                      webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                      webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                      webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                  ])
+
+                  if let bundleDir = Bundle.main.url(forResource: "WebBundle", withExtension: nil) {
+                      let srv = LocalBundleServer(rootDir: bundleDir)
+                      srv.start()
+                      self.server = srv
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                          if let url = URL(string: "http://127.0.0.1:\(srv.port)/index.html") {
+                              self.webView.load(URLRequest(url: url))
+                          }
+                      }
+                  }
+              }
+
+              func webView(_ webView: WKWebView,
+                           decidePolicyFor navigationAction: WKNavigationAction,
+                           decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                  if let url = navigationAction.request.url,
+                     navigationAction.targetFrame == nil,
+                     (url.scheme == "http" || url.scheme == "https") {
+                      UIApplication.shared.open(url)
+                      decisionHandler(.cancel)
+                      return
+                  }
+                  decisionHandler(.allow)
+              }
+
+              func webView(_ webView: WKWebView,
+                           createWebViewWith configuration: WKWebViewConfiguration,
+                           for navigationAction: WKNavigationAction,
+                           windowFeatures: WKWindowFeatures) -> WKWebView? {
+                  if let url = navigationAction.request.url {
+                      UIApplication.shared.open(url)
+                  }
+                  return nil
+              }
+
+              @available(iOS 15.0, *)
+              func webView(_ webView: WKWebView,
+                           requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                           initiatedByFrame frame: WKFrameInfo,
+                           type: WKMediaCaptureType,
+                           decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+                  decisionHandler(.grant)
+              }
+          }
+
+          @main
+          class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+
+              func application(_ application: UIApplication,
+                               didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  let win = UIWindow(frame: UIScreen.main.bounds)
+                  win.rootViewController = PianoStageViewController()
+                  win.makeKeyAndVisible()
+                  self.window = win
+                  return true
+              }
+          }
+          EOF
+
+          cat << EOF > ios-shell/project.yml
+          name: EUTERON
+          options:
+            bundleIdPrefix: com.euteron
+            deploymentTarget:
+              iOS: "15.0"
+          targets:
+            EUTERON:
+              type: application
+              platform: iOS
+              sources:
+                - path: EUTERON
+                  excludes:
+                    - Info.plist
+                - path: WebBundle
+                  type: folder
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.euteron.studio
+                  PRODUCT_NAME: EUTERON
+                  MARKETING_VERSION: "${VER_NUM}"
+                  CURRENT_PROJECT_VERSION: "105"
+                  SWIFT_VERSION: "5.0"
+                  TARGETED_DEVICE_FAMILY: "1,2"
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  INFOPLIST_FILE: EUTERON/Info.plist
+                  GENERATE_INFOPLIST_FILE: NO
+          EOF
+
+          cd ios-shell
+          brew install xcodegen || true
+          xcodegen generate
+
+      - name: Compile Universal iPhone & iPad .ipa (arm64) & Simulator .app
         run: |
-          npm ci
-          npm run build
-          npx tauri icon src-tauri/icons/icon.png || true
-          npx tauri ios init --ci
+          set -e
+          VER="${{ github.event.inputs.release_tag || 'v1.0.5' }}"
+          VER_NUM="${VER#v}"
+          cd ios-shell
 
-      - name: Configure iOS Info.plist for landscape piano & embedded YouTube/audio
-        if: steps.check_token.outputs.ready == 'true'
-        working-directory: src-euteron
-        run: |
-          PLIST=$(find src-tauri/gen/apple -name "Info.plist" | head -n 1)
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" || true
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" || \
-            /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" || true
-          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST" || true
-
-      - name: Compile unsigned iOS .app via xcodebuild
-        if: steps.check_token.outputs.ready == 'true'
-        working-directory: src-euteron
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          PROJ=$(find src-tauri/gen/apple -maxdepth 2 -name "*.xcodeproj" | head -n 1)
-          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1;next}/^$/{flag=0}flag' | grep -i "iOS" | head -n 1 | xargs)
-          [ -z "$SCHEME" ] && SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{flag=1;next}/^$/{flag=0}flag' | head -n 1 | xargs)
-          xcodebuild \
-            -project "$PROJ" \
-            -scheme "$SCHEME" \
+          # 1. Build for real iPhone & iPad devices (arm64, Sideloadly-ready)
+          xcodebuild -project EUTERON.xcodeproj \
+            -scheme EUTERON \
             -configuration Release \
             -sdk iphoneos \
-            -arch arm64 \
-            -derivedDataPath build-ios-derived \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
+            -derivedDataPath build-device \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            TARGETED_DEVICE_FAMILY="1,2" \
-            build
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
 
-      - name: Package Sideloadly-ready .ipa & upload to GitHub Release
-        if: steps.check_token.outputs.ready == 'true'
-        working-directory: src-euteron
+          mkdir -p Payload
+          cp -R build-device/Build/Products/Release-iphoneos/EUTERON.app Payload/EUTERON.app
+          codesign --force --deep --sign - Payload/EUTERON.app
+          zip -qry "$GITHUB_WORKSPACE/EUTERON-${VER_NUM}-ios-iphone-ipad-universal.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/EUTERON-${VER_NUM}-ios-iphone-ipad-universal.ipa"
+
+          # 2. Build for iPhone & iPad Xcode Simulator
+          xcodebuild -project EUTERON.xcodeproj \
+            -scheme EUTERON \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -derivedDataPath build-sim \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+          cd build-sim/Build/Products/Release-iphonesimulator
+          zip -qry "$GITHUB_WORKSPACE/EUTERON-${VER_NUM}-ios-simulator-app.zip" EUTERON.app
+
+      - name: Upload Universal iPhone & iPad .ipa to Public Release
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.release_tag || 'v1.0.5' }}
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          APP_PATH=$(find build-ios-derived/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
-          IPA_NAME="EUTERON-${VERSION}-ios-unsigned.ipa"
-          rm -rf ipa-stage && mkdir -p ipa-stage/Payload
-          cp -R "$APP_PATH" ipa-stage/Payload/
-          rm -rf ipa-stage/Payload/*.app/_CodeSignature
-          (cd ipa-stage && zip -r -y "../${IPA_NAME}" Payload)
-          ls -lh "${IPA_NAME}"
-          gh release upload "$RELEASE_TAG" "${IPA_NAME}" --repo hungchen0715/EUTERON-Releases --clobber
-          mv "${IPA_NAME}" ../
+          gh release upload "$TAG" \
+            "$GITHUB_WORKSPACE"/EUTERON-*-ios-iphone-ipad-universal.ipa \
+            "$GITHUB_WORKSPACE"/EUTERON-*-ios-simulator-app.zip \
+            --clobber
 
       - name: Upload IPA workflow artifact
-        if: steps.check_token.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: euteron-ios-ipa
-          path: EUTERON-*-ios-unsigned.ipa
+          name: euteron-ios-universal-ipa
+          path: EUTERON-*-ios-iphone-ipad-universal.ipa
