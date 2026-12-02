@@ -90,6 +90,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
+            TARGETED_DEVICE_FAMILY="1,2" \
             build
 
       - name: Package Sideloadly-ready .ipa & upload to GitHub Release
