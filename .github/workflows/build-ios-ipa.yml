@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag in EUTERON-Releases to attach the Universal iPhone/iPad .ipa to (e.g. v1.0.5)'
+        description: 'Release tag in EUTERON-Releases to attach the Universal iPhone/iPad .ipa to (e.g. v1.0.6)'
         required: true
-        default: 'v1.0.5'
+        default: 'v1.0.6'
 
 permissions:
   contents: write
@@ -218,10 +218,10 @@ jobs:
                   super.viewDidLoad()
                   view.backgroundColor = .white
 
-                  // Ensure Concert Grand piano audio plays even when iPhone/iPad silent switch is ON
+                  // Ensure Concert Grand piano + YouTube play loud on main speakers AND Live AI Ear mic works cleanly
                   do {
                       let session = AVAudioSession.sharedInstance()
-                      try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                      try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .mixWithOthers, .allowBluetooth])
                       try session.setActive(true)
                   } catch {
                       print("AVAudioSession error: \(error)")
