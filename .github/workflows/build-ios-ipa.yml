@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag in EUTERON-Releases to attach the Universal iPhone/iPad .ipa to (e.g. v1.0.8)'
+        description: 'Release tag in EUTERON-Releases to attach the Universal iPhone/iPad .ipa to (e.g. v1.0.9)'
         required: true
-        default: 'v1.0.8'
+        default: 'v1.0.9'
 
 permissions:
   contents: write
@@ -28,16 +28,15 @@ jobs:
           ls -la ios-shell/WebBundle
           ls -la ios-shell/WebBundle/samples/salamander
 
-      - name: Generate Native Swift Universal iPhone & iPad Xcode Project
+      - name: Generate Native Swift Universal iPhone & iPad Xcode Project (KOMOS-grade Native YouTube Engine)
         env:
-          TAG: ${{ github.event.inputs.release_tag || 'v1.0.5' }}
+          TAG: ${{ github.event.inputs.release_tag || 'v1.0.9' }}
         run: |
           set -e
-          VER="${TAG:-v1.0.5}"
+          VER="${TAG:-v1.0.9}"
           VER_NUM="${VER#v}"
           mkdir -p ios-shell/EUTERON/Assets.xcassets/AppIcon.appiconset
 
-          # Generate 1024x1024 App Icon from EUTERON official logo
           ICON_SRC="ios-shell/WebBundle/icon-512.png"
           [ -f "ios-shell/WebBundle/euteron-logo.png" ] && ICON_SRC="ios-shell/WebBundle/euteron-logo.png"
           echo "Using icon source: $ICON_SRC"
@@ -79,7 +78,7 @@ jobs:
             <key>CFBundleShortVersionString</key>
             <string>${VER_NUM}</string>
             <key>CFBundleVersion</key>
-            <string>105</string>
+            <string>109</string>
             <key>LSRequiresIPhoneOS</key>
             <true/>
             <key>UILaunchScreen</key>
@@ -87,7 +86,7 @@ jobs:
             <key>UIRequiresFullScreen</key>
             <false/>
             <key>NSMicrophoneUsageDescription</key>
-            <string>EUTERON optionally uses microphone access for local audio listening and practice features.</string>
+            <string>EUTERON uses your microphone for Live AI Ear real-time piano key lighting.</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>EUTERON uses your local Wi-Fi network to connect seamlessly with the desktop Roland MIDI companion bridge.</string>
             <key>UIBackgroundModes</key>
@@ -126,6 +125,27 @@ jobs:
           import AVFoundation
           import Network
 
+          // MARK: - Audio Session Helper (KOMOS Pattern: speaker + bluetooth + mixWithOthers)
+          enum EUTERONAudioSession {
+              static func configure(force: Bool = false) {
+                  let session = AVAudioSession.sharedInstance()
+                  do {
+                      try session.setCategory(
+                          .playAndRecord,
+                          mode: .default,
+                          options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .allowAirPlay, .mixWithOthers]
+                      )
+                      try session.setActive(true)
+                  } catch {
+                      if force {
+                          try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                          try? session.setActive(true)
+                      }
+                  }
+              }
+          }
+
+          // MARK: - Local Bundle HTTP Server (serves dist/ & Salamander Concert Grand MP3 samples on localhost)
           final class LocalBundleServer {
               private var listener: NWListener?
               private let rootDir: URL
@@ -138,6 +158,7 @@ jobs:
               func start() {
                   do {
                       let params = NWParameters.tcp
+                      params.allowLocalEndpointReuse = true
                       listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
                       listener?.newConnectionHandler = { [weak self] conn in
                           self?.handleConnection(conn)
@@ -210,28 +231,259 @@ jobs:
               }
           }
 
-          final class PianoStageViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+          // MARK: - KOMOS-Grade Native Child WKWebView YouTube Player (Eliminates Error 153 & Black Screen on iPad/iPhone!)
+          final class EUTERONNativeYouTubePlayer: NSObject, WKNavigationDelegate, WKUIDelegate {
+              let webView: WKWebView
+              private weak var hostWebView: WKWebView?
+              private var currentVideoId = ""
+              private var mounted = false
+              private var desiredAutoplay = false
+              private var desiredRate: Double = 1.0
+              private var pollTimer: Timer?
+              private var currentRect: CGRect = .zero
+              private var rectVisible = false
+
+              init(hostWebView: WKWebView) {
+                  self.hostWebView = hostWebView
+                  let cfg = WKWebViewConfiguration()
+                  cfg.allowsInlineMediaPlayback = true
+                  cfg.allowsAirPlayForMediaPlayback = true
+                  cfg.allowsPictureInPictureMediaPlayback = true
+                  cfg.mediaTypesRequiringUserActionForPlayback = []
+                  cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
+                  if #available(iOS 14.0, *) {
+                      cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+                      cfg.defaultWebpagePreferences.preferredContentMode = .mobile
+                  }
+                  self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 180), configuration: cfg)
+                  super.init()
+                  self.webView.navigationDelegate = self
+                  self.webView.uiDelegate = self
+                  self.webView.isOpaque = true
+                  self.webView.backgroundColor = .black
+                  self.webView.isHidden = true
+                  self.webView.layer.cornerRadius = 14
+                  self.webView.layer.masksToBounds = true
+                  self.webView.scrollView.isScrollEnabled = false
+                  self.webView.scrollView.bounces = false
+                  self.webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+                  hostWebView.addSubview(self.webView)
+              }
+
+              func mount(videoId: String, autoplay: Bool) {
+                  let safeId = videoId.replacingOccurrences(of: "[^a-zA-Z0-9_-]", with: "", options: .regularExpression)
+                  guard !safeId.isEmpty else { return }
+                  EUTERONAudioSession.configure()
+                  if mounted && currentVideoId == safeId {
+                      updateVisibility()
+                      if autoplay { play() }
+                      return
+                  }
+                  pollTimer?.invalidate()
+                  pollTimer = nil
+                  currentVideoId = safeId
+                  desiredAutoplay = autoplay
+                  mounted = true
+                  updateVisibility()
+
+                  // Load m.youtube.com directly as top-level document with Referer: https://m.youtube.com/
+                  // Completely eliminates nested-iframe Error 153 & VEVO embed blocks on iPad/iPhone!
+                  if let url = URL(string: "https://m.youtube.com/watch?v=\(safeId)&playsinline=1") {
+                      var req = URLRequest(url: url)
+                      req.setValue("https://m.youtube.com/", forHTTPHeaderField: "Referer")
+                      webView.load(req)
+                  }
+
+                  pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                      self?.pollState()
+                  }
+              }
+
+              func setRect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, visible: Bool) {
+                  rectVisible = visible && width > 30 && height > 30
+                  if rectVisible {
+                      currentRect = CGRect(x: x, y: y, width: width, height: height)
+                      webView.frame = currentRect
+                  }
+                  updateVisibility()
+              }
+
+              private func updateVisibility() {
+                  let show = mounted && rectVisible
+                  webView.isHidden = !show
+                  if show {
+                      hostWebView?.bringSubviewToFront(webView)
+                  }
+              }
+
+              private func injectFullBleedPlayerCSS() {
+                  let cssJS = """
+                  (function(){
+                    if (!document.getElementById('euteron-yt-css')) {
+                      var s = document.createElement('style');
+                      s.id = 'euteron-yt-css';
+                      s.textContent = 'html,body{background:#000!important;overflow:hidden!important;margin:0!important;padding:0!important;}ytm-mobile-topbar-renderer,ytm-single-column-watch-next-results-renderer,.mobile-topbar-header,.watch-below-the-player,.related-chips-slot-wrapper,ytm-engagement-panel,.ytm-autonav-bar,.open-app-button{display:none!important;}#player-container-id,.player-container,#movie_player,.html5-video-player{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;z-index:9999!important;background:#000!important;}video{width:100%!important;height:100%!important;object-fit:contain!important;}';
+                      (document.head || document.documentElement).appendChild(s);
+                    }
+                  })();
+                  """
+                  webView.evaluateJavaScript(cssJS, completionHandler: nil)
+              }
+
+              private func wakeHostWebAudio() {
+                  DispatchQueue.main.async { [weak self] in
+                      self?.hostWebView?.evaluateJavaScript(
+                          "window.__euteronResumeWebAudio && window.__euteronResumeWebAudio();",
+                          completionHandler: nil
+                      )
+                  }
+              }
+
+              func play() {
+                  desiredAutoplay = true
+                  EUTERONAudioSession.configure(force: true)
+                  let rate = max(0.5, min(2.0, desiredRate))
+                  let js = """
+                  (function(){
+                    var skip = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
+                    if (skip) skip.click();
+                    var v = document.querySelector('video');
+                    if (v) {
+                      v.setAttribute('playsinline', 'true');
+                      v.setAttribute('webkit-playsinline', 'true');
+                      v.playbackRate = \(rate);
+                      v.play().catch(function(){
+                        var b = document.querySelector('.ytp-large-play-button, button[aria-label="Play"], .player-control-play-pause-icon');
+                        if (b) b.click();
+                      });
+                    } else {
+                      var b = document.querySelector('.ytp-large-play-button, button[aria-label="Play"]');
+                      if (b) b.click();
+                    }
+                  })();
+                  """
+                  webView.evaluateJavaScript(js, completionHandler: nil)
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                      EUTERONAudioSession.configure(force: true)
+                      self?.wakeHostWebAudio()
+                  }
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                      self?.wakeHostWebAudio()
+                  }
+              }
+
+              func pause() {
+                  desiredAutoplay = false
+                  webView.evaluateJavaScript("var v=document.querySelector('video');if(v)v.pause();", completionHandler: nil)
+              }
+
+              func seek(seconds: Double) {
+                  let s = max(0.0, seconds)
+                  webView.evaluateJavaScript("var v=document.querySelector('video');if(v){v.currentTime=\(s);}", completionHandler: nil)
+              }
+
+              func setRate(_ rate: Double) {
+                  desiredRate = max(0.5, min(2.0, rate))
+                  webView.evaluateJavaScript("var v=document.querySelector('video');if(v){v.playbackRate=\(desiredRate);}", completionHandler: nil)
+              }
+
+              func unmount() {
+                  pollTimer?.invalidate()
+                  pollTimer = nil
+                  mounted = false
+                  rectVisible = false
+                  currentVideoId = ""
+                  webView.isHidden = true
+                  webView.loadHTMLString("<html><body style='background:#000'></body></html>", baseURL: nil)
+              }
+
+              private func pollState() {
+                  guard mounted else { return }
+                  let rate = max(0.5, min(2.0, desiredRate))
+                  let js = """
+                  (function(){
+                    var skip = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
+                    if (skip) skip.click();
+                    var v = document.querySelector('video');
+                    if (!v) return { hasVideo: false };
+                    if (Math.abs(v.playbackRate - \(rate)) > 0.01) v.playbackRate = \(rate);
+                    return {
+                      hasVideo: true,
+                      currentTime: isFinite(v.currentTime) ? v.currentTime : 0,
+                      duration: isFinite(v.duration) ? v.duration : 0,
+                      playerState: v.ended ? 0 : (v.paused ? 2 : 1)
+                    };
+                  })();
+                  """
+                  webView.evaluateJavaScript(js) { [weak self] res, _ in
+                      guard let self = self, let dict = res as? [String: Any],
+                            (dict["hasVideo"] as? Bool) == true,
+                            let data = try? JSONSerialization.data(withJSONObject: dict),
+                            let json = String(data: data, encoding: .utf8) else { return }
+                      DispatchQueue.main.async {
+                          self.hostWebView?.evaluateJavaScript(
+                              "window.__euteronNativeYTState && window.__euteronNativeYTState(\(json));",
+                              completionHandler: nil
+                          )
+                      }
+                  }
+              }
+
+              func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                  guard mounted else { return }
+                  injectFullBleedPlayerCSS()
+                  if desiredAutoplay {
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                          self?.injectFullBleedPlayerCSS()
+                          self?.play()
+                      }
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                          self?.injectFullBleedPlayerCSS()
+                          self?.play()
+                      }
+                  }
+              }
+
+              func webView(_ webView: WKWebView,
+                           decidePolicyFor navigationAction: WKNavigationAction,
+                           decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                  if let scheme = navigationAction.request.url?.scheme?.lowercased(),
+                     scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob" && scheme != "data" {
+                      decisionHandler(.cancel)
+                      return
+                  }
+                  decisionHandler(.allow)
+              }
+          }
+
+          // MARK: - Main Piano Stage Controller
+          final class PianoStageViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
               private var webView: WKWebView!
               private var server: LocalBundleServer?
+              private var nativeYT: EUTERONNativeYouTubePlayer?
 
               override func viewDidLoad() {
                   super.viewDidLoad()
                   view.backgroundColor = .white
-
-                  // Ensure Concert Grand piano + YouTube play loud on main speakers AND Live AI Ear mic works cleanly
-                  do {
-                      let session = AVAudioSession.sharedInstance()
-                      try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .mixWithOthers, .allowBluetooth])
-                      try session.setActive(true)
-                  } catch {
-                      print("AVAudioSession error: \(error)")
-                  }
+                  EUTERONAudioSession.configure()
 
                   let config = WKWebViewConfiguration()
                   config.allowsInlineMediaPlayback = true
                   config.allowsPictureInPictureMediaPlayback = true
+                  config.allowsAirPlayForMediaPlayback = true
                   config.mediaTypesRequiringUserActionForPlayback = []
                   config.preferences.javaScriptCanOpenWindowsAutomatically = true
+
+                  // Inject window.euteronNativeYT = true before React mounts so MyMusicStudioView uses native child WKWebView!
+                  let ucc = WKUserContentController()
+                  let flagScript = WKUserScript(
+                      source: "window.euteronNativeYT = true;",
+                      injectionTime: .atDocumentStart,
+                      forMainFrameOnly: true
+                  )
+                  ucc.addUserScript(flagScript)
+                  ucc.add(self, name: "euteronYT")
+                  config.userContentController = ucc
 
                   webView = WKWebView(frame: .zero, configuration: config)
                   webView.navigationDelegate = self
@@ -250,14 +502,53 @@ jobs:
                       webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                   ])
 
+                  nativeYT = EUTERONNativeYouTubePlayer(hostWebView: webView)
+
                   if let bundleDir = Bundle.main.url(forResource: "WebBundle", withExtension: nil) {
                       let srv = LocalBundleServer(rootDir: bundleDir)
                       srv.start()
                       self.server = srv
                       DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                          if let url = URL(string: "http://127.0.0.1:\(srv.port)/index.html") {
+                          if let url = URL(string: "http://localhost:\(srv.port)/index.html") {
                               self.webView.load(URLRequest(url: url))
                           }
+                      }
+                  }
+              }
+
+              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                  guard message.name == "euteronYT",
+                        let body = message.body as? [String: Any],
+                        let cmd = body["cmd"] as? String else { return }
+
+                  DispatchQueue.main.async { [weak self] in
+                      guard let yt = self?.nativeYT else { return }
+                      switch cmd {
+                      case "mount":
+                          let vid = body["videoId"] as? String ?? ""
+                          let auto = body["autoplay"] as? Bool ?? true
+                          yt.mount(videoId: vid, autoplay: auto)
+                      case "rect":
+                          let x = CGFloat((body["x"] as? NSNumber)?.doubleValue ?? 0)
+                          let y = CGFloat((body["y"] as? NSNumber)?.doubleValue ?? 0)
+                          let w = CGFloat((body["width"] as? NSNumber)?.doubleValue ?? 0)
+                          let h = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? 0)
+                          let vis = body["visible"] as? Bool ?? true
+                          yt.setRect(x: x, y: y, width: w, height: h, visible: vis)
+                      case "play":
+                          yt.play()
+                      case "pause":
+                          yt.pause()
+                      case "seek":
+                          let sec = (body["seconds"] as? NSNumber)?.doubleValue ?? 0
+                          yt.seek(seconds: sec)
+                      case "rate":
+                          let r = (body["rate"] as? NSNumber)?.doubleValue ?? 1.0
+                          yt.setRate(r)
+                      case "unmount":
+                          yt.unmount()
+                      default:
+                          break
                       }
                   }
               }
@@ -331,7 +622,7 @@ jobs:
                   PRODUCT_BUNDLE_IDENTIFIER: com.euteron.studio
                   PRODUCT_NAME: EUTERON
                   MARKETING_VERSION: "${VER_NUM}"
-                  CURRENT_PROJECT_VERSION: "105"
+                  CURRENT_PROJECT_VERSION: "109"
                   SWIFT_VERSION: "5.0"
                   TARGETED_DEVICE_FAMILY: "1,2"
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -346,11 +637,10 @@ jobs:
       - name: Compile Universal iPhone & iPad .ipa (arm64) & Simulator .app
         run: |
           set -e
-          VER="${{ github.event.inputs.release_tag || 'v1.0.5' }}"
+          VER="${{ github.event.inputs.release_tag || 'v1.0.9' }}"
           VER_NUM="${VER#v}"
           cd ios-shell
 
-          # 1. Build for real iPhone & iPad devices (arm64, Sideloadly-ready)
           xcodebuild -project EUTERON.xcodeproj \
             -scheme EUTERON \
             -configuration Release \
@@ -367,7 +657,6 @@ jobs:
           zip -qry "$GITHUB_WORKSPACE/EUTERON-${VER_NUM}-ios-iphone-ipad-universal.ipa" Payload
           ls -lh "$GITHUB_WORKSPACE/EUTERON-${VER_NUM}-ios-iphone-ipad-universal.ipa"
 
-          # 2. Build for iPhone & iPad Xcode Simulator
           xcodebuild -project EUTERON.xcodeproj \
             -scheme EUTERON \
             -configuration Release \
@@ -383,7 +672,7 @@ jobs:
       - name: Upload Universal iPhone & iPad .ipa to Public Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.release_tag || 'v1.0.5' }}
+          TAG: ${{ github.event.inputs.release_tag || 'v1.0.9' }}
         run: |
           gh release upload "$TAG" \
             "$GITHUB_WORKSPACE"/EUTERON-*-ios-iphone-ipad-universal.ipa \
