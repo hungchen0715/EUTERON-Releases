@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag in EUTERON-Releases to attach the Universal iPhone/iPad .ipa to (e.g. v1.0.7)'
+        description: 'Release tag in EUTERON-Releases to attach the Universal iPhone/iPad .ipa to (e.g. v1.0.8)'
         required: true
-        default: 'v1.0.7'
+        default: 'v1.0.8'
 
 permissions:
   contents: write
